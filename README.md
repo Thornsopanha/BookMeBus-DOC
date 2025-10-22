@@ -1,22 +1,9 @@
-# BookMeBus API - Third Party Integration Guide
-## Partial Seat Availability for Multi-Segment Trips
+# BookMeBus API - Third Party Integration Guide for Partial Seat Availability for Multi-Segment Trips
 
-**Version:** 2.0  
+
+**Version:** 1.0  
 **Last Updated:** October 2025  
-**Base URL:** `{{HOST}}/api/v2`
-
----
-
-## Table of Contents
-1. [Overview](#overview)
-2. [Authentication](#authentication)
-3. [Core Concepts](#core-concepts)
-4. [API Endpoints](#api-endpoints)
-5. [Partial Seat Availability](#partial-seat-availability)
-   - **⚠️ [WARNING FLOW FOR PARTIAL SEATS (CRITICAL)](#️-warning-flow-for-partial-seats-critical)** ⭐
-6. [Complete Integration Example](#complete-integration-example)
-7. [Error Handling](#error-handling)
-8. [Best Practices](#best-practices)
+**Base URL:** `{{HOST}}/api/v2/internal`
 
 ---
 
@@ -31,6 +18,34 @@ This documentation provides a complete guide for third-party integrations to imp
 - The bus makes an intermediate stop at Kampot
 - Seat 1 might be available for Kep→Kampot only (partially available)
 - Seat 2 might be available for the entire journey (fully available)
+
+---
+
+## Quick Reference: Partial Seats
+
+### What is a Partially Available Seat?
+A seat that's available for SOME segments but not ALL segments of the journey.
+
+### Key Implementation Points
+✅ **DO:** Allow users to select partial seats  
+✅ **DO:** Show info notification when partial seat is selected  
+✅ **DO:** Display partial seats with distinct visual (orange/striped)  
+✅ **DO:** Auto-assign seats for unavailable segments  
+
+❌ **DON'T:** Block partial seat selection  
+❌ **DON'T:** Show error when user clicks partial seat  
+❌ **DON'T:** Use the same visual for partial and fully available seats  
+
+### API Flow Summary
+```
+1. GET /api/v2/trip_availabilities → Find trips
+2. GET /api/v2/internal/seat_layouts → Get seat data
+3. Parse seat.partially_available flag
+4. Display seats (green=full, orange=partial, gray=occupied)
+5. Allow selection of ALL available seats (full + partial)
+6. Show info toast if partial seat selected
+7. POST /api/v2/bookings → Backend auto-assigns for unavailable segments
+```
 
 ---
 
@@ -77,7 +92,129 @@ enum SeatStatus {
 
 ## API Endpoints
 
-### 1. Get All Locations
+### 1. Get Seat Layout
+
+Retrieve seat layout for a specific trip between two stops.
+
+**Endpoint:** `GET /api/v2/internal/seat_layouts`
+
+**Query Parameters:**
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `trip_id` | integer | Yes | Trip ID |
+| `from_stop_id` | integer | Yes | Origin stop ID |
+| `to_stop_id` | integer | Yes | Destination stop ID |
+| `on_date` | string | Yes | Date in `YYYY-MM-DD` |
+
+**Example Request:**
+```http
+GET /api/v2/internal/seat_layouts?trip_id=29111&from_stop_id=714&to_stop_id=250&on_date=2026-03-01
+```
+
+**Response Example:**
+```json
+{
+  "data": {
+    "type": "transit_seat_layouts",
+    "attributes": {
+      "stop_times": [
+        {
+          "id": 86730,
+          "trip_id": 29111,
+          "next_stop_id": 250,
+          "departure_time": 75600,
+          "arrival_time": 82800,
+          "number_of_seats": 15,
+          "amenities": ["water", "Insurance", "air-con"],
+          "layouts": {
+            "VIP VAN": [
+              [
+                null,
+                null,
+                {"label": "1", "status": 0},
+                {"label": "2", "status": 0}
+              ]
+            ]
+          },
+          "stop": {
+            "id": 250,
+            "name": "Kampot"
+          },
+          "vehicle_type": {
+            "name": "VIP VAN"
+          }
+        }
+      ],
+      "from_stop_id": 714,
+      "to_stop_id": 250,
+      "on_date": "2026-03-01",
+      "trip": {
+        "id": 29111,
+        "stop_legs": [714, 250, 249],
+        "operator": {
+          "name": "Kim Seng Express"
+        }
+      },
+      "number_of_seats_remaining": {"714": 15}
+    }
+  }
+}
+```
+
+**Understanding the Response Structure:**
+
+The seat layout response provides seat information for your specific journey based on `from_stop_id` and `to_stop_id`.
+
+**Key Response Fields:**
+
+1. **`from_stop_id`**: Your origin stop (e.g., 714 = Kep)
+2. **`to_stop_id`**: Your destination stop (e.g., 250 = Kampot)
+3. **`trip.stop_legs`**: All stops in the trip route [714, 250, 249] = [Kep, Kampot, Phnom Penh]
+4. **`layouts`**: Keyed by stop_id, contains seat arrangement for each segment
+5. **`number_of_seats_remaining`**: Available seats per stop
+
+**Understanding `partially_available` Field:**
+
+Each seat object contains a `partially_available` flag:
+
+```json
+{
+  "label": "1",
+  "status": 0,
+  "position": 0,
+  "partially_available": null  // or true
+}
+```
+
+**Values:**
+- `null` or `false` = Seat is available for your ENTIRE journey (from_stop_id → to_stop_id)
+- `true` = Seat is available for SOME segments only
+
+**Example Scenario:**
+
+From the response above:
+- **Your Journey:** Stop 714 (Kep) → Stop 250 (Kampot)
+- **Trip Route:** 714 → 250 → 249 (Kep → Kampot → Phnom Penh)
+
+If you later search for:
+- **New Journey:** Stop 714 (Kep) → Stop 249 (Phnom Penh)
+- Seat 1 might show `partially_available: true` if someone already booked it for segment 250→249
+
+**How to Use This:**
+```javascript
+// When displaying seats
+if (seat.partially_available === true) {
+  // Show orange/striped icon
+  // This seat is SELECTABLE
+  // User will get this seat for available segments
+  // System auto-assigns for other segments
+} else {
+  // Show green icon
+  // This seat is available for entire journey
+}
+```
+
+### 2. Get All Locations
 
 Retrieve all available locations in the network.
 
@@ -323,7 +460,7 @@ A seat is marked as `partially_available: true` when:
 - Seat 1 is available (status: 0)
 - BUT it's only available for one segment (e.g., Kep→Kampot)
 - Another passenger has booked seat 1 for Kampot→Phnom Penh
-- User CANNOT select this seat for their full journey
+- User **CAN** select this seat - system will auto-assign for other segments
 
 ### Visual Representation
 
@@ -336,6 +473,16 @@ Seat 1: Partially Available
 - Occupied: Kampot → Phnom Penh
 ```
 
+| Kep → Phnom Penh | Kampot → Phnom Penh |
+|-----------------|---------------------|
+| <img width="250" src="https://github.com/user-attachments/assets/5c90971b-cf11-40d5-8835-91d1473e546d" alt="Kep to Phnom Penh seat selection" /> | <img width="250" src="https://github.com/user-attachments/assets/5d4d31bc-c5a4-4603-9f33-a112f928276b" alt="Kampot to Phnom Penh seat selection" /> |
+
+**Legend:**
+- ✓ Seat available for the segment
+- ✗ Seat occupied for the segment
+
+**Important:** In the left image (Kep → Phnom Penh), Seat 1 shows as partially available (orange/striped). In the right image (Kampot → Phnom Penh), Seat 1 shows as occupied because someone already booked it for that segment.
+
 ---
 
 ## ⚠️ PARTIAL SEAT BOOKING FLOW (CRITICAL)
@@ -344,12 +491,38 @@ Seat 1: Partially Available
 **This is the core behavior third-party integrators MUST implement:**
 
 When a user selects a partially available seat, the system must:
-1. **ALLOW the selection** (user can book the partial seat)
-2. **Auto-assign a different seat** for the remaining segment(s) where the seat is not available
-3. **Keep the seat visually distinct** from fully available seats to inform the user
-4. **Inform the user** that auto-assignment will happen for other segments
+1. **ALLOW the selection** (user CAN click and select partial seats)
+2. **Show info notification** explaining auto-assignment for other segments
+3. **Auto-assign a different seat** for the remaining segment(s) where the seat is not available
+4. **Keep the seat visually distinct** from fully available seats (orange/striped icon)
 
-### Step-by-Step Booking Flow
+### Key Principle
+> **Partial seats are SELECTABLE.** Users can click and book them. The system handles auto-assignment for unavailable segments.
+
+### Complete User Flow (Step-by-Step)
+
+**Scenario:** User wants to travel from Kep → Phnom Penh. Seat 1 is partially available (only for Kep→Kampot).
+
+1. **User sees seat layout**
+   - Green seats = Fully available ✅
+   - Orange/striped seats = Partially available ⚠️
+   - Gray seats = Occupied ❌
+
+2. **User clicks on Seat 1 (orange/striped)**
+   - System allows the selection
+   - Seat changes to selected state (blue)
+   - Info toast appears: "Seat 1 will be used where available. Other segments will be auto-assigned."
+
+3. **User proceeds to booking**
+   - Confirms seat selection
+   - Proceeds to passenger details and payment
+
+4. **Booking confirmed**
+   - **Kep → Kampot:** User gets Seat 1 (their choice)
+   - **Kampot → Phnom Penh:** User gets Seat 5 (system auto-assigned)
+   - Confirmation shows both seat assignments clearly
+
+### Step-by-Step Booking Flow Diagram
 
 **Example: User books Kep → Phnom Penh, selects seat 1 (partial: available Kep→Kampot only)**
 
@@ -757,14 +930,16 @@ function parseSeats(tripData, userOriginStopId, userDestinationStopId) {
           availableSeats.push({
             label: seat.label,
             type: 'fully_available',
-            selectable: true
+            selectable: true,
+            icon: 'green'
           });
         } else if (seat.status === 0 && seat.partially_available === true) {
           availableSeats.push({
             label: seat.label,
             type: 'partially_available',
-            selectable: false,
-            warning: 'Only available for part of your journey'
+            selectable: true, // ✅ PARTIAL SEATS ARE SELECTABLE
+            icon: 'orange_striped',
+            info: 'Will be used where available. Other segments auto-assigned.'
           });
         }
       });
@@ -778,10 +953,10 @@ function parseSeats(tripData, userOriginStopId, userDestinationStopId) {
 #### Step 5: Display Seats to User
 
 **UI Guidelines:**
-- ✅ **Green Icon:** Fully available seats (selectable)
-- ⚠️ **Orange/Striped Icon:** Partially available seats (not selectable, show tooltip)
-- ❌ **Gray Icon:** Occupied seats
-- 🔵 **Blue Icon:** Selected seats
+- ✅ **Green Icon:** Fully available seats (selectable for entire journey)
+- ⚠️ **Orange/Striped Icon:** Partially available seats (SELECTABLE - auto-assigned for other segments)
+- ❌ **Gray Icon:** Occupied seats (not selectable)
+- 🔵 **Blue Icon:** Selected seats (user's choice)
 
 #### Step 6: Create Booking
 
@@ -871,13 +1046,6 @@ const cacheRules = {
 
 ---
 
-## Implementation Checklist
-
-### API Integration
-- [ ] Implement location lookup
-- [ ] Implement trip search with query parameters
-- [ ] Fetch and parse seat layout data including `partially_available` field
-
 ### **⚠️ Partial Seat Booking Flow (CRITICAL - Must Implement)**
 - [ ] **Parse `partially_available` flag from API response**
 - [ ] **Implement visual differentiation for partial seats (orange/striped icon)**
@@ -888,30 +1056,5 @@ const cacheRules = {
 - [ ] **Booking confirmation shows seat assignment for each segment**
 - [ ] **Test: Clicking partial seat SELECTS it and shows info toast**
 
-### UI/UX Requirements
-- [ ] Implement seat status legend showing all 4 types (available, partial, occupied, selected)
-- [ ] Add hover tooltips for partial seats (desktop)
-- [ ] Ensure partial seat icons are visually distinct from available seats
-- [ ] Test mobile responsiveness of warning dialog
-
-### Additional Features
-- [ ] Add real-time seat refresh (30-60 second intervals)
-- [ ] Implement seat locking mechanism (10-minute lock)
-- [ ] Handle multi-segment routing correctly
-- [ ] Add comprehensive error handling
-- [ ] Test edge cases (no trips, all seats partial, connection loss, etc.)
-- [ ] Verify accessibility (screen readers announce partial status)
-
----
-
-## Support
-
-For technical support or questions regarding this API integration, please contact:
-
-**Technical Support:** api-support@bookmebus.com  
-**Documentation:** https://docs.bookmebus.com  
-**API Status:** https://status.bookmebus.com
-
----
 
 **End of Documentation**
